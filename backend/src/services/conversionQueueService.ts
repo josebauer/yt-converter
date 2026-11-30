@@ -3,6 +3,7 @@ import { stat, rm } from "node:fs/promises";
 import { convertMedia } from "./converterService.js";
 import { downloadYouTubeMedia } from "./youtubeService.js";
 import { sanitizeFilename } from "../utils/sanitizeFilename.js";
+import { hasAvailableStorage } from "./storageService.js";
 import path from "node:path";
 
 import {
@@ -18,6 +19,12 @@ const jobs = new Map<string, ConversionJob>();
 
 const queue: string[] = [];
 
+let isShuttingDown = false;
+
+export function stopConversionQueue(): void {
+  isShuttingDown = true;
+}
+
 export function addConversionJob(
   url: string,
   format: OutputFormat,
@@ -26,6 +33,10 @@ export function addConversionJob(
   const maxQueueSize = Math.floor(
     getPositiveNumber(process.env.MAX_QUEUE_SIZE, 10),
   );
+
+  if (isShuttingDown) {
+    return null;
+  }
 
   if (queue.length >= maxQueueSize) {
     return null;
@@ -62,6 +73,10 @@ export function getQueuePosition(id: string): number {
 }
 
 function processQueue(): void {
+  if (isShuttingDown) {
+    return;
+  }
+  
   while (queue.length > 0) {
     if (!tryStartConversion()) {
       return;
@@ -87,6 +102,10 @@ async function processJob(job: ConversionJob): Promise<void> {
   job.startedAt = Date.now();
 
   try {
+    if (!(await hasAvailableStorage())) {
+      throw new Error("Armazenamento temporário insuficiente.");
+    }
+
     job.status = "downloading";
 
     console.log(`[Queue] Baixando: ${job.id}`);
@@ -135,7 +154,7 @@ async function processJob(job: ConversionJob): Promise<void> {
       filename: conversion.filename,
       downloadFilename,
       downloadUrl: `/api/converter/download/${conversion.filename}`,
-      size: outputStats.size
+      size: outputStats.size,
     };
 
     job.progress = 100;
@@ -173,39 +192,27 @@ async function processJob(job: ConversionJob): Promise<void> {
 }
 
 export function cleanupExpiredJobs(): void {
-  const expirationTime = getPositiveNumber(
-    process.env.JOB_EXPIRATION_MINUTES,
-    60
-  ) * 60 * 1000;
+  const expirationTime =
+    getPositiveNumber(process.env.JOB_EXPIRATION_MINUTES, 60) * 60 * 1000;
 
   const now = Date.now();
 
   for (const [id, job] of jobs) {
     if (
-      (
-        job.status === "expired" ||
-        job.status === "failed"
-      ) &&
+      (job.status === "expired" || job.status === "failed") &&
       job.finishedAt !== undefined &&
       now - job.finishedAt >= expirationTime
     ) {
       jobs.delete(id);
 
-      console.log(
-        `[Queue] Tarefa removida: ${id}`
-      );
+      console.log(`[Queue] Tarefa removida: ${id}`);
     }
   }
 }
 
-export function getDownloadFilename(
-  filename: string
-): string | undefined {
+export function getDownloadFilename(filename: string): string | undefined {
   for (const job of jobs.values()) {
-    if (
-      job.status === "completed" &&
-      job.result?.filename === filename
-    ) {
+    if (job.status === "completed" && job.result?.filename === filename) {
       return job.result.downloadFilename;
     }
   }
@@ -220,9 +227,7 @@ export function expireJobByFilename(filename: string): void {
 
       delete job.result;
 
-      console.log(
-        `[Queue] Arquivo da tarefa expirado: ${job.id}`
-      );
+      console.log(`[Queue] Arquivo da tarefa expirado: ${job.id}`);
 
       return;
     }

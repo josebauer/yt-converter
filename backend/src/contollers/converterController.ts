@@ -6,6 +6,7 @@ import { getDownloadFile } from "../services/donwloadService.js";
 import { downloadSchema } from "../schemas/converterSchema.js";
 import { conversionJobSchema } from "../schemas/conversionJobSchema.js";
 import { unlockFile } from "../services/fileUsageService.js";
+import { hasAvailableStorage } from "../services/storageService.js";
 
 import {
   addConversionJob,
@@ -131,6 +132,15 @@ export async function convertVideo(req: Request, res: Response): Promise<void> {
       return;
     }
 
+    if (!(await hasAvailableStorage())) {
+      res.status(503).json({
+        success: false,
+        message:
+          "Armazenamento temporariamente indisponível. Tente novamente mais tarde.",
+      });
+      return
+    }
+
     res.status(202).json({
       success: true,
       message: "Solicitação de conversão aceita.",
@@ -154,26 +164,24 @@ export async function convertVideo(req: Request, res: Response): Promise<void> {
 
 export async function downloadVideo(
   req: Request,
-  res: Response
+  res: Response,
 ): Promise<void> {
   const result = downloadSchema.safeParse(req.params);
 
   if (!result.success) {
     res.status(400).json({
       success: false,
-      message: "Nome de arquivo inválido."
+      message: "Nome de arquivo inválido.",
     });
     return;
   }
 
-  const file = await getDownloadFile(
-    result.data.filename
-  );
+  const file = await getDownloadFile(result.data.filename);
 
   if (!file) {
     res.status(404).json({
       success: false,
-      message: "Arquivo não encontrado."
+      message: "Arquivo não encontrado.",
     });
     return;
   }
@@ -201,29 +209,24 @@ export async function downloadVideo(
 
   try {
     const downloadFilename =
-      getDownloadFilename(file.filename) ??
-      file.filename;
+      getDownloadFilename(file.filename) ?? file.filename;
 
-    res.download(
-      file.filePath,
-      downloadFilename,
-      (error) => {
-        releaseFile();
+    res.download(file.filePath, downloadFilename, (error) => {
+      releaseFile();
 
-        if (error) {
-          console.error("Erro no download:", error);
+      if (error) {
+        console.error("Erro no download:", error);
 
-          if (!res.headersSent && !res.destroyed) {
-            res.status(500).json({
-              success: false,
-              message: "Não foi possível baixar o arquivo."
-            });
-          } else if (!res.destroyed) {
-            res.destroy();
-          }
+        if (!res.headersSent && !res.destroyed) {
+          res.status(500).json({
+            success: false,
+            message: "Não foi possível baixar o arquivo.",
+          });
+        } else if (!res.destroyed) {
+          res.destroy();
         }
       }
-    );
+    });
   } catch (error) {
     releaseFile();
 
@@ -232,7 +235,7 @@ export async function downloadVideo(
     if (!res.headersSent && !res.destroyed) {
       res.status(500).json({
         success: false,
-        message: "Não foi possível baixar o arquivo."
+        message: "Não foi possível baixar o arquivo.",
       });
     } else if (!res.destroyed) {
       res.destroy();

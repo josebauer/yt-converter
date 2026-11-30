@@ -2,6 +2,11 @@
 services:
   backend:
     container_name: yt-converter-backend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
 
     build:
       context: .
